@@ -24,9 +24,9 @@ from monai.transforms import Activations, AsDiscrete, Compose
 
 from dataset import inference_transforms, REGION_NAMES
 from model import load_model
+torch.set_num_threads(4)
 
-
-def predict_volume(image_path: str, checkpoint_path: str, roi_size=(128, 128, 128), device: str = "cpu"):
+def predict_volume(image_path: str, checkpoint_path: str, roi_size=(64, 64, 64), device: str = "cpu"):
     model, weights_loaded = load_model(checkpoint_path=checkpoint_path, device=device)
     if not weights_loaded:
         raise FileNotFoundError(
@@ -39,8 +39,14 @@ def predict_volume(image_path: str, checkpoint_path: str, roi_size=(128, 128, 12
 
     post_pred = Compose([Activations(sigmoid=True), AsDiscrete(threshold=0.5)])
     with torch.no_grad():
-        output = sliding_window_inference(input_tensor, roi_size=roi_size, sw_batch_size=1,
-                                           predictor=model, overlap=0.5)
+        output = sliding_window_inference(
+        input_tensor,
+        roi_size=roi_size,
+        sw_batch_size=1,
+        predictor=model,
+        overlap=0.25
+        )
+
         output = post_pred(output.squeeze(0))  # (3, H, W, D) binary multi-label
 
     return output.cpu().numpy(), data["image"].meta.get("affine", np.eye(4))
@@ -51,7 +57,7 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--checkpoint", default="checkpoints/best_model.pth")
     parser.add_argument("--output", default="segmentation.nii.gz")
-    parser.add_argument("--roi_size", type=int, default=128)
+    parser.add_argument("--roi_size", type=int, default=64)
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
