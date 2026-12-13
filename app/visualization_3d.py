@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 import nibabel as nib
 import numpy as np
 import plotly.graph_objects as go
@@ -6,169 +8,385 @@ import plotly.graph_objects as go
 from scipy.ndimage import (
     gaussian_filter,
     binary_closing,
-    binary_fill_holes
+    binary_fill_holes,
 )
 from skimage import measure
 
-SEG_PATH = "results/BRATS_457_segmentation.nii.gz"
-MRI_PATH = "../data/raw/Task01_BrainTumour/imagesTr/BRATS_457.nii.gz"
+
+# --------------------------------------------------
+# FILE PATHS
+# --------------------------------------------------
+
+APP_DIR = Path(__file__).resolve().parent
+REPO_DIR = APP_DIR.parent
+PROJECT_ROOT = REPO_DIR.parent
+
+SEG_PATH = (
+    REPO_DIR / "results" / "BRATS_457_segmentation.nii.gz"
+)
+
+MRI_PATH = (
+    PROJECT_ROOT / "data" / "raw" /
+    "Task01_BrainTumour" / "imagesTr" / "BRATS_457.nii.gz"
+)
+
+ANATOMY_PATH = (
+    PROJECT_ROOT / "OpenMAP-T1" / "data" / "output"
+    / "BRATS_457_T1" / "parcellated"
+    / "BRATS_457_T1_Type1_Level3.nii.gz"
+)
 
 
-def create_3d_figure():
+# --------------------------------------------------
+# VISUALIZATION SETTINGS
+# --------------------------------------------------
 
-    seg = nib.load(SEG_PATH).get_fdata().astype(np.uint8)
+ANATOMY_SIGMA = 2.4
+SELECTED_REGION_SIGMA = 1.2
+TUMOR_SIGMA = 0.8
 
-    mri = nib.load(MRI_PATH).get_fdata(dtype=np.float32)
+ANATOMY_STEP_SIZE = 2
+SELECTED_REGION_STEP_SIZE = 2
+TUMOR_STEP_SIZE = 1
 
-    # Extract the brain region from the MRI
+
+# --------------------------------------------------
+# SURFACE GENERATION
+# --------------------------------------------------
+
+def create_surface(volume, sigma, step_size):
+
+    smoothed = gaussian_filter(
+        volume.astype(np.float32),
+        sigma=sigma
+    )
+
+    vertices, faces, _, _ = measure.marching_cubes(
+        smoothed,
+        level=0.5,
+        step_size=step_size,
+        allow_degenerate=False
+    )
+
+    return vertices, faces
+
+
+def clean_segmentation(seg, min_component_size=200):
+
+    cleaned = np.zeros_like(seg)
+
+    for label in [1, 2, 4]:
+
+        mask = seg == label
+
+        components = measure.label(
+            mask,
+            connectivity=3
+        )
+
+        sizes = np.bincount(components.ravel())
+
+        keep = sizes >= min_component_size
+        keep[0] = False
+
+        cleaned[keep[components]] = label
+
+    return cleaned
+
+
+def largest_component(mask):
+
+    components = measure.label(
+        mask,
+        connectivity=3
+    )
+
+    sizes = np.bincount(components.ravel())
+
+    if len(sizes) <= 1:
+        return mask
+
+    largest = np.argmax(sizes[1:]) + 1
+
+    return components == largest
+
+
+def create_anatomical_mask(anatomy):
+
+    mask = anatomy > 0
+
+    mask = binary_closing(
+        mask,
+        iterations=3
+    )
+
+    mask = binary_fill_holes(mask)
+
+    mask = largest_component(mask)
+
+    return mask
+
+
+# --------------------------------------------------
+# MAIN 3D FIGURE
+# --------------------------------------------------
+
+def create_3d_figure(selected_region=None):
+
+    # Load data
+    seg_img = nib.load(str(SEG_PATH))
+    anatomy_img = nib.load(str(ANATOMY_PATH))
+    mri_img = nib.load(str(MRI_PATH))
+
+    seg = np.asarray(seg_img.dataobj)
+    anatomy = np.asarray(anatomy_img.dataobj)
+    mri = np.asarray(mri_img.dataobj)
+
+    seg = clean_segmentation(seg)
+
+    if mri.shape[:3] != seg.shape:
+        raise ValueError(
+            "MRI and tumor segmentation shapes do not match."
+        )
+
+    if not np.allclose(mri_img.affine, seg_img.affine):
+        raise ValueError(
+            "MRI and tumor segmentation affines do not match."
+        )
+
+    # Verify alignment
+    if seg.shape != anatomy.shape:
+        raise ValueError(
+            f"Shape mismatch: tumor {seg.shape}, "
+            f"anatomy {anatomy.shape}"
+        )
+
+    if not np.allclose(
+        seg_img.affine,
+        anatomy_img.affine
+    ):
+        raise ValueError(
+            "Tumor segmentation and anatomical parcellation "
+            "do not share the same affine."
+        )
+
+    fig = go.Figure()
+
+    # --------------------------------------------------
+    # 1. OUTER ANATOMICAL BRAIN SURFACE
+    # --------------------------------------------------
+
     brain_mask = np.any(mri != 0, axis=-1)
 
-    # Refine the 3D anatomical mask
     brain_mask = binary_closing(
         brain_mask,
         iterations=2
     )
 
     brain_mask = binary_fill_holes(brain_mask)
+    brain_mask = largest_component(brain_mask)
 
-    # Keep only the largest connected component
-    components = measure.label(brain_mask, connectivity=3)
-    sizes = np.bincount(components.ravel())
-    largest_component = np.argmax(sizes[1:]) + 1
-
-    brain_mask = components == largest_component
-
-    # Remove only tiny components for visualization
-    cleaned_seg = np.zeros_like(seg)
-
-    for label in [1, 2, 4]:
-        mask = (seg == label)
-
-        components = measure.label(mask, connectivity=3)
-        sizes = np.bincount(components.ravel())
-
-        keep = sizes >= 200
-        keep[0] = False
-
-        cleaned_seg[
-            np.isin(components, np.where(keep)[0])
-        ] = label
-
-    regions = {
-        "Edema": 2,
-        "Tumor Core": 1,
-        "Enhancing Tumor": 4,
-    }
-
-    colors = {
-        "Edema": "#38BDF8",
-        "Tumor Core": "#F59E0B",
-        "Enhancing Tumor": "#EF4444",
-    }
-
-    fig = go.Figure()
-
-    # Generate a smooth 3D brain surface
-    brain_smooth = gaussian_filter(
-        brain_mask.astype(np.float32),
-        sigma=1.0
-    )
-
-    vertices, faces, _, _ = measure.marching_cubes(
-        brain_smooth,
-        level=0.5,
+    anatomy_vertices, anatomy_faces = create_surface(
+        brain_mask,
+        sigma=2.0,
         step_size=2
     )
 
     fig.add_trace(go.Mesh3d(
-        x=vertices[:, 0],
-        y=vertices[:, 1],
-        z=vertices[:, 2],
-        i=faces[:, 0],
-        j=faces[:, 1],
-        k=faces[:, 2],
-        color="#94A3B8",
-        opacity=0.12,
-        name="Brain Anatomy",
+        x=anatomy_vertices[:, 0],
+        y=anatomy_vertices[:, 1],
+        z=anatomy_vertices[:, 2],
+        i=anatomy_faces[:, 0],
+        j=anatomy_faces[:, 1],
+        k=anatomy_faces[:, 2],
+
+        color="#A8B8CC",
+        opacity=0.20,
+        name="Anatomical Brain",
+        showlegend=False,
+        hoverinfo="skip",
+
+        flatshading=False,
+
         lighting=dict(
             ambient=0.6,
-            diffuse=0.7,
-            specular=0.2,
-            roughness=0.8
+            diffuse=0.85,
+            specular=0.25,
+            roughness=0.7,
+            fresnel=0.1
         ),
-        hoverinfo="skip"
+
+        lightposition=dict(
+            x=100,
+            y=200,
+            z=150
+        )
     ))
 
-    for name, label in regions.items():
+    # --------------------------------------------------
+    # 2. SELECTED ANATOMICAL REGION
+    # --------------------------------------------------
 
-        mask = (cleaned_seg == label).astype(np.uint8)
+    if selected_region is not None:
 
-        if mask.sum() == 0:
+        selected_anatomy_mask = (
+            anatomy == selected_region
+        )
+
+        if np.any(selected_anatomy_mask):
+
+            region_vertices, region_faces = create_surface(
+                selected_anatomy_mask,
+                sigma=SELECTED_REGION_SIGMA,
+                step_size=SELECTED_REGION_STEP_SIZE
+            )
+
+            fig.add_trace(go.Mesh3d(
+                x=region_vertices[:, 0],
+                y=region_vertices[:, 1],
+                z=region_vertices[:, 2],
+                i=region_faces[:, 0],
+                j=region_faces[:, 1],
+                k=region_faces[:, 2],
+
+                color="#2DD4BF",
+                opacity=0.25,
+                name="Selected Anatomical Region",
+                showlegend=True,
+                hovertemplate=(
+                    "Selected Anatomical Region"
+                    "<extra></extra>"
+                ),
+
+                flatshading=False,
+
+                lighting=dict(
+                    ambient=0.65,
+                    diffuse=0.9,
+                    specular=0.3,
+                    roughness=0.6
+                )
+            ))
+
+    # --------------------------------------------------
+    # 3. TUMOR REGIONS
+    # --------------------------------------------------
+
+    regions = {
+        "Edema": {
+            "label": 2,
+            "color": "#38BDF8"
+        },
+        "Non-enhancing Core": {
+            "label": 1,
+            "color": "#F59E0B"
+        },
+        "Enhancing Tumor": {
+            "label": 4,
+            "color": "#EF4444"
+        }
+    }
+
+    for name, settings in regions.items():
+
+        tumor_mask = seg == settings["label"]
+
+        if not np.any(tumor_mask):
             continue
 
-        smoothed_mask = gaussian_filter(
-            mask.astype(np.float32),
-            sigma=1.0
+        vertices, faces = create_surface(
+            tumor_mask,
+            sigma=TUMOR_SIGMA,
+            step_size=TUMOR_STEP_SIZE
         )
 
-        vertices, faces, _, _ = measure.marching_cubes(
-            smoothed_mask,
-            level=0.5,
-            step_size=1
-        )
+        fig.add_trace(go.Mesh3d(
+            x=vertices[:, 0],
+            y=vertices[:, 1],
+            z=vertices[:, 2],
+            i=faces[:, 0],
+            j=faces[:, 1],
+            k=faces[:, 2],
 
-        fig.add_trace(
-            go.Mesh3d(
-                x=vertices[:, 0],
-                y=vertices[:, 1],
-                z=vertices[:, 2],
-                i=faces[:, 0],
-                j=faces[:, 1],
-                k=faces[:, 2],
-                color=colors[name],
-                opacity=0.85,
-                name=name,
-                lighting=dict(
-                    ambient=0.45,
-                    diffuse=0.85,
-                    specular=0.35,
-                    roughness=0.65,
-                    fresnel=0.15
-                ),
-                lightposition=dict(
-                    x=100,
-                    y=200,
-                    z=150
-                )
+            color=settings["color"],
+            opacity=1.0,
+            name=name,
+
+            hovertemplate=(
+                name + "<extra></extra>"
+            ),
+
+            flatshading=False,
+
+            lighting=dict(
+                ambient=0.65,
+                diffuse=0.9,
+                specular=0.35,
+                roughness=0.55
             )
-        )
+        ))
+
+    # --------------------------------------------------
+    # 4. FIGURE LAYOUT
+    # --------------------------------------------------
 
     fig.update_layout(
+
         title=dict(
-            text="3D Brain Tumor Segmentation",
+            text="3D Brain Tumor Reconstruction",
             x=0.5,
-            font=dict(size=22, color="#E2E8F0")
-        ),
-        scene=dict(
-        xaxis=dict(visible=False),
-        yaxis=dict(visible=False),
-        zaxis=dict(visible=False),
-        aspectmode="data",
-        bgcolor="#0B1020",
-        camera=dict(
-            eye=dict(x=1.5, y=1.5, z=1.2),
-            center=dict(x=0, y=0, z=0)
+            font=dict(
+                size=22,
+                color="#E2E8F0"
             )
         ),
-        paper_bgcolor="#0B1020",
-        font=dict(color="#E2E8F0"),
-        margin=dict(l=0, r=0, t=60, b=0),
+
+        scene=dict(
+            xaxis=dict(visible=False),
+            yaxis=dict(visible=False),
+            zaxis=dict(visible=False),
+
+            aspectmode="data",
+            bgcolor="#0B1120",
+
+            camera=dict(
+                eye=dict(
+                    x=1.35,
+                    y=1.35,
+                    z=0.85
+                ),
+                center=dict(
+                    x=0,
+                    y=0,
+                    z=0
+                )
+            )
+        ),
+
+        paper_bgcolor="#0B1120",
+
+        font=dict(
+            color="#E2E8F0"
+        ),
+
+        margin=dict(
+            l=0,
+            r=0,
+            t=60,
+            b=0
+        ),
+
         height=700,
+
         showlegend=True,
+
         legend=dict(
             bgcolor="rgba(15,23,42,0.8)",
-            font=dict(color="white", size=13)
-        ),
+            font=dict(
+                color="white",
+                size=13
+            )
+        )
     )
 
     return fig

@@ -1,305 +1,407 @@
+Brain Tumor Segmentation (3D) & NeuroVision
+A 3D brain tumor segmentation and visualization project. The original
+segmentation pipeline uses a 3D Attention U-Net to predict three nested
+tumor regions from four co-registered MRI modalities. The project has
+since been extended with NeuroVision, a local Streamlit dashboard
+for multimodal MRI viewing, segmentation overlays, anatomical
+exploration, and interactive 3D visualization.
+Project scope: The original segmentation pipeline and its
+published evaluation results are documented separately from the later
+NeuroVision dashboard and BRATS_457 anatomical analysis. The dashboard
+visualizes existing NIfTI outputs; its features do not independently
+validate the model.
 
-# Brain Tumor Segmentation (3D)
+Dataset
+The original model documentation describes the Medical Segmentation
+Decathlon, Task01_BrainTumour dataset: 750 4D MRI volumes (484
+training / 266 testing), sourced from the BraTS 2016/2017 challenge.
+Each subject has four co-registered modalities:
+- FLAIR
+- T1-weighted (T1w)
+- T1-weighted with contrast enhancement (T1gd)
+- T2-weighted (T2w)
+The dataset is approximately 7 GB compressed and is not bundled with the
+repository. The original project documentation describes downloading it
+through MONAI's downloader; see Setup.
+Tumor regions
+  Region                         Raw labels combined Meaning
+  TC (Tumor Core)                              1 + 4 Necrotic/non-enhancing
+core and enhancing tumor
 
+  WT (Whole Tumor)                         1 + 2 + 4 Tumor core and
+surrounding edema
+ET (Enhancing Tumor)                             4 Enhancing tumor
+component
+These regions are nested rather than mutually exclusive: ET is contained
+within TC, and TC is contained within WT. The output is therefore a
+three-channel multi-label prediction, conventionally activated with
+sigmoid rather than a mutually exclusive four-class softmax.
 
-Multi-class brain tumor segmentation from MRI. Give it a 4-modality NIfTI
-scan (FLAIR, T1, T1-contrast, T2) and it segments the tumor into three
-clinically standard regions: Tumor Core, Whole Tumor, and Enhancing
-Tumor. The model works on the full 3D volume, not individual 2D slices.
+Dataset reference: Simpson, A. L. et al. "A large annotated medical
+image dataset for the development and evaluation of segmentation
+algorithms." Medical Segmentation Decathlon (2019).
+http://medicaldecathlon.com/
+Design notes
+- 3D volumes: The segmentation pipeline operates on full 3D
+  volumes rather than treating each slice as an independent 2D image.
+- Subject-level splitting: Training and validation splits should
+  be made by subject to avoid patient-level leakage.
+- Full-volume evaluation: Sliding-window inference is used to
+  cover full scans when evaluating or predicting.
+- Multiple metrics: Dice and 95th-percentile Hausdorff distance
+  (HD95) provide complementary measures of overlap and boundary
+  distance.
+- Memory-aware processing: Patch and batch sizes need to be
+  selected with available GPU memory in mind.
+Architecture
+The original model is a 3D Attention U-Net implemented with MONAI
+(AttentionUnet, spatial_dims=3): four input channels (the MRI modalities) and three output channels (TC, WT, ET), with attention gates
+on skip connections.
 
-## Dataset
+The original documentation describes random patches for training and
+sliding-window inference for full-volume validation and inference.
+Attention gates learn to emphasize relevant encoder features when
+passing information through skip connections.
 
-Trained on the **Medical Segmentation Decathlon, Task01_BrainTumour**
-set -- 750 4D MRI volumes (484 train / 266 test), sourced from the BraTS
-2016/2017 challenge, with four co-registered modalities per subject
-(FLAIR, T1w, T1gd, T2w). Publicly downloadable, no registration wall,
-via MONAI's built-in downloader -- see Setup below.
+MONAI's SegResNet is an alternative architecture that could be evaluated
+separately; it is not the architecture documented for the reported
+checkpoint.
+Repository structure
+The following is a working overview of the project layout. Some original
+training and legacy directories are retained from the upstream
+repository; the current local dashboard is in app/.
 
-| Region | Raw labels combined | Meaning |
-|---|---|---|
-| TC (Tumor Core) | necrotic core + enhancing tumor | 1 + 4 |
-| WT (Whole Tumor) | everything abnormal: core + edema | 1 + 2 + 4 |
-| ET (Enhancing Tumor) | actively enhancing tissue only | 4 |
+BrainTumorAI/
+├── Brain-Tumor-Segmentation/
+│   ├── app/
+│   │   ├── viewer.py
+│   │   └── visualization_3d.py
+│   ├── checkpoints/
+│   ├── configs/
+│   ├── data/
+│   ├── docs/
+│   ├── notebooks/
+│   ├── results/
+│   ├── scripts/
+│   ├── src/
+│   ├── app.py
+│   ├── data_prep.py
+│   ├── inspect_prediction.py
+│   ├── run.py
+│   ├── test_inference.py
+│   ├── requirements.txt
+│   └── README.md
+├── OpenMAP-T1/
+├── data/
+│   └── raw/
+│       └── Task01_BrainTumour/
+│           └── imagesTr/
+├── notebooks/
+├── check_anatomy_overlap.py
+├── inspect_anatomy_labels.py
+├── inspect_level3_names.py
+└── inspect_parcellation.py
 
-These three regions are **nested, not mutually exclusive** (ET inside TC
-inside WT), which is why this is a 3-channel multi-label problem rather
-than a 4-class softmax problem -- this is also exactly how the official
-BraTS leaderboard evaluates submissions.
+The tree above reflects the folders and filenames identified during
+local project review; it is not intended to enumerate every file.
+__pycache__/ directories are generated automatically and are omitted.
+Main local application files
+- Brain-Tumor-Segmentation/app/viewer.py --- Streamlit dashboard,
+  MRI slice visualization, segmentation display, and anatomical
+  exploration.
+- Brain-Tumor-Segmentation/app/visualization_3d.py --- 3D brain and
+  tumor visualization, including loading and processing MRI,
+  segmentation, and parcellation volumes.
+- check_anatomy_overlap.py --- subject-specific tumor/anatomy
+  overlap analysis.
+- inspect_anatomy_labels.py --- anatomical label inspection.
+- inspect_level3_names.py --- Level 3 anatomical name inspection.
+- inspect_parcellation.py --- parcellation volume inspection.
+The original repository also documents a training/inference pipeline
+under src/, configuration presets under configs/, dataset
+preparation through data_prep.py, and earlier notebooks/scripts
+retained for reference. Check the actual local files before running any
+of the original pipeline commands below.
+Pretrained weights
+The original README identifies the checkpoint associated with its
+published evaluation as:
+- Hugging Face:
+  https://huggingface.co/motazalqaoud/brain-tumor-segmentation-weights
+- GitHub Release:
+  https://github.com/motazalqaoud/Brain-Tumor-Segmentation/releases/tag/v2.1.0
+- Related model-card/download tools:
+  https://github.com/motazalqaoud/open-source-model-weights
+The documented best_model.pth is approximately 90.2 MB, has 23,634,533
+parameters, and was trained for 100 epochs. Its reported validation mean
+Dice is 0.8031. The original README describes the state dictionary as
+being stored under model_state_dict.
 
-![The three BraTS regions are nested: ET inside TC inside WT](docs/nested-regions.svg)
+Example checkpoint loading, if using that published checkpoint format:
 
-Citation:
-> Simpson, A. L. et al. A large annotated medical image dataset for the
-> development and evaluation of segmentation algorithms. Medical
-> Segmentation Decathlon (2019). http://medicaldecathlon.com/
-
-**The dataset is not bundled in this repo** (~7GB compressed). See Setup.
-
-## Design notes
-
-A few choices worth calling out if you plan to build on this:
-
-- **Real 3D, not slices.** Input and output are full (H, W, D) volumes,
-  never a 2D slice stack.
-- **Split by subject, not by image.** Each 4D file is one patient, so
-  train/val splits never leak the same patient across sets.
-- **Full-volume evaluation.** Sliding-window inference covers the entire
-  scan at eval/inference time, since a model that only ever sees training
-  patches still has to work on a whole clinical scan.
-- **Two metrics, not one.** Dice and 95th-percentile Hausdorff distance --
-  both official BraTS metrics.
-- **GPU-memory-aware sizing.** Patch and batch size auto-adjust to the
-  GPU actually available, instead of assuming a specific card.
-
-## Architecture
-
-**3D Attention U-Net** (MONAI AttentionUnet, spatial_dims=3), 4 input
-channels (the 4 MRI modalities) to 3 output channels (TC/WT/ET), with
-attention gates on each skip connection.
-
-MONAI's SegResNet -- the architecture that won BraTS 2018 (Myronenko,
-2018) -- is a well-documented, strong alternative worth trying on this
-exact dataset; swapping src/model.py's build_model() to use it is a
-small change if you want to compare both.
-
-```mermaid
-flowchart TB
-    IN["4-modality MRI volume<br/>FLAIR · T1 · T1gd · T2"]
-    IN --> E1
-
-    E1["Encoder level 1 · 32 ch"] --> EM["Encoder levels 2-4<br/>64 → 128 → 256 ch<br/>stride 2 at each step"]
-    EM --> BN["Bottleneck · 512 ch"]
-    BN --> DM["Decoder levels 4-2<br/>256 → 128 → 64 ch<br/>upsample at each step"]
-    DM --> D1["Decoder level 1 · 32 ch"]
-    D1 --> OUT["3 channels · TC · WT · ET<br/>sigmoid, not softmax"]
-
-    EM -. "skips" .-> AGM{{"Attention<br/>gates ×3"}}
-    AGM --> DM
-    E1 -. "skip" .-> AG1{{"Attention<br/>gate"}}
-    AG1 --> D1
-
-    OUT --> SW["Sliding-window inference<br/>over the whole volume"]
-
-    style AG1 fill:#7c6cf0,color:#fff,stroke:#5548c8
-    style AGM fill:#7c6cf0,color:#fff,stroke:#5548c8
-    style OUT fill:#eef2f7,color:#33415c,stroke:#b8c4d4
-```
-
-The attention gates are what make this an *Attention* U-Net: rather than
-concatenating each skip connection wholesale, the gate learns to suppress the
-parts of the encoder feature map that are irrelevant to the region being
-decoded -- useful here because tumour occupies a small fraction of any brain
-volume, so most of each skip connection is background.
-
-Training uses random patches for throughput, but validation and inference run
-**sliding-window over the entire volume** -- a model that only ever sees
-patches still has to work on a whole clinical scan.
-
-## Repository structure
-
-This repo contains two things: the current, real 3D pipeline (what the
-rest of this README describes), and the original project this evolved
-from, kept for reference and reproducibility.
-
-```
-Brain-Tumor-Segmentation/
-app.py                 Gradio demo: NIfTI upload -> segmentation overlay
-data_prep.py           Downloads Task01_BrainTumour (MONAI downloader)
-requirements.txt, pyproject.toml
-configs/               GPU/CPU training presets (cpu, gpu_8gb, gpu_16gb, hypertune)
-data/                  Dataset download instructions (data not bundled)
-docs/design_decisions.md   Why common deep-learning assumptions break on MRI data
-slurm/train_job.slurm  SLURM batch script, for GPU clusters that use it
-
-src/                   ** Current pipeline (this README) **
-  dataset.py           Transforms: load, resample, crop, label conversion
-  model.py             3D Attention U-Net, GPU-memory-aware sizing
-  train.py             Training + full-volume sliding-window validation
-  evaluate.py          Per-region Dice + Hausdorff distance on full volumes
-  predict.py           Single-subject inference -> segmentation NIfTI
-
-notebooks/             ** Original project (see below) **
-  01_load_visualize_medical_images.ipynb
-  02_preprocessing_pipeline.ipynb
-  03_tumor_segmentation_unet.ipynb
-scripts/               Original training/inference entry points (2D/pseudo-3D)
-src/preprocessing/     DICOM/NIfTI loaders and transforms used by the notebooks
-src/segmentation/      Original U-Net + loss implementations (2D and pseudo-3D)
-src/visualization/     Slice-overlay viewers used by the notebooks
-results/               Example prediction image from the current model
-
-checkpoints/           best_model.pth lands here after training (gitignored)
-```
-
-**About the two pipelines:** the `notebooks/`, `scripts/`,
-`src/preprocessing/`, `src/segmentation/`, and `src/visualization/`
-directories are from an earlier version of this project: an 8-class
-tumor-type classifier (glioma, meningioma, nerve sheath, etc.) trained
-on a different, 2D/pseudo-3D pipeline. They are kept for reference.
-Everything else in this README -- the Decathlon TC/WT/ET segmentation
-model, its training, and its results, including the example image in
-`results/` -- describes the current pipeline, in `src/dataset.py`,
-`model.py`, `train.py`, `evaluate.py`, and `predict.py`.
-
-## Pretrained weights
-
-You don't have to train this yourself. The checkpoint behind the numbers in the
-Results section is published:
-
-- **Hugging Face:** [`motazalqaoud/brain-tumor-segmentation-weights`](https://huggingface.co/motazalqaoud/brain-tumor-segmentation-weights)
-- **GitHub Release:** attached to [v2.1.0](https://github.com/motazalqaoud/Brain-Tumor-Segmentation/releases/tag/v2.1.0)
-
-`best_model.pth` is 90.2 MB (3D Attention U-Net, 23,634,533 parameters, trained
-100 epochs, validation mean Dice 0.8031).
-
-```python
 from huggingface_hub import hf_hub_download
 import torch
 
-path = hf_hub_download("motazalqaoud/brain-tumor-segmentation-weights", "best_model.pth")
-ckpt = torch.load(path, map_location="cpu")
+path = hf_hub_download(
+    "motazalqaoud/brain-tumor-segmentation-weights",
+    "best_model.pth",
+)
+checkpoint = torch.load(path, map_location="cpu")
+state_dict = checkpoint["model_state_dict"]
 
-# weights live under "model_state_dict", alongside epoch and val_dice_per_region
-state_dict = ckpt["model_state_dict"]
-```
+Place the checkpoint at checkpoints/best_model.pth only if that is the
+location expected by the pipeline you are running. The original
+documentation warns that assets in releases v1.0.0 and v2.0.0 belong
+to earlier pipelines and should not be confused with the v2.1.0
+checkpoint.
 
-Drop it at `checkpoints/best_model.pth` and the evaluation, inference and demo
-commands below work immediately. Model card, a download CLI and a checkpoint
-verifier live in
-[open-source-model-weights](https://github.com/motazalqaoud/open-source-model-weights).
+Attribution: The original segmentation repository, model
+implementation, pretrained weights, and reported evaluation belong to
+the original project author. The NeuroVision dashboard and local
+anatomical integration are subsequent extensions.
+Setup
+The following setup commands describe the original repository workflow.
+Confirm that the relevant files and commands exist in your current
+checkout before running them.
 
-> Note: the assets on the older `v1.0.0` and `v2.0.0` releases come from
-> earlier, different pipelines (an 8-class WHO tumor-type model, and an earlier
-> segmentation run). They do **not** correspond to the results above -- use
-> `v2.1.0` or the Hugging Face copy.
-
-## Setup
-
-```bash
 git clone https://github.com/motazalqaoud/Brain-Tumor-Segmentation
 cd Brain-Tumor-Segmentation
 pip install -r requirements.txt
-```
 
-Download the dataset (handled automatically -- ~7GB, needs internet access):
+The original dataset preparation command is:
 
-```bash
 python data_prep.py --root_dir ./data
-```
 
-This creates ./data/Task01_BrainTumour/ with imagesTr/ (484 4D volumes)
-and labelsTr/ (matching masks).
+The original documentation says this creates
+./data/Task01_BrainTumour/ with imagesTr/ and labelsTr/ data. The
+dataset is not included in the repository.
+Local environment and dependencies
+The local NeuroVision dashboard imports and uses:
+- PyTorch and MONAI for the segmentation/model ecosystem.
+- NiBabel and NumPy for NIfTI volume handling and numerical
+  operations.
+- Matplotlib and Pandas for slice visualization and tabular data.
+- Streamlit for the dashboard.
+- Plotly for interactive 3D visualization.
+- SciPy for image-processing operations.
+- scikit-image for surface extraction.
+The current local requirements.txt was prepared with these packages:
 
-## Training
+torch>=2.1.0
+monai>=1.3.0
+nibabel>=5.1.0
+numpy>=1.24.0
+matplotlib>=3.7.0
+pandas>=2.0.0
+streamlit>=1.30.0
+plotly>=5.18.0
+scipy>=1.11.0
+scikit-image>=0.22.0
 
-```bash
+These are minimum-version requirements, not a fully pinned reproducible
+environment. The local development setup uses Python 3.14.7 and
+CPU-based PyTorch. Compatibility should be verified in a clean
+environment before treating this list as a tested installation recipe.
+Avoid upgrading a working environment blindly.
+Training
+The original README documents the following training command:
+
 python src/train.py --data_dir ./data/Task01_BrainTumour --epochs 150
-```
 
-Needs a GPU with at least 8-16GB VRAM for a real run; patch size and
-batch size auto-detect from whatever GPU is available (see dataset.py's
-recommend_patch_and_batch_size), so it will not crash from running out
-of memory partway through a multi-hour job -- override with
---patch_size/--batch_size once you know your GPU and want to tune for
-throughput instead of safety. A CPU can verify the pipeline runs (tiny
-patch size, a couple of epochs), but a full run needs a GPU.
+It describes mixed-precision training (AMP), sigmoid-based Dice loss for
+the nested regions, cosine learning-rate annealing, checkpoint selection
+by mean validation Dice, and periodic full-volume sliding-window
+validation (documented default interval: five epochs).
 
-If you have access to a SLURM-managed GPU cluster, `slurm/train_job.slurm`
-is a ready-to-edit batch script; submit with `sbatch slurm/train_job.slurm`
-after editing the module names and paths to match your cluster.
+The original documentation states that a GPU with approximately 8--16 GB
+VRAM is needed for a practical full training run. CPU execution may be
+useful for a small pipeline smoke test, but is not a substitute for a
+full training run.
 
-Training uses mixed precision (AMP), Dice loss (sigmoid, per nested
-region), cosine LR annealing, and checkpoints the best model by mean
-validation Dice across all three regions. Full-volume validation via
-sliding-window inference runs every --val_interval epochs (default 5).
+For GPU clusters using SLURM, the upstream repository documents
+slurm/train_job.slurm as a starting point. Edit cluster-specific
+module names and paths before submission.
 
-## Evaluation
+These are upstream pipeline instructions, not a claim that training was
+performed in the current NeuroVision environment.
+Evaluation
+The original README documents this evaluation command:
 
-```bash
-python src/evaluate.py --data_dir ./data/Task01_BrainTumour --checkpoint checkpoints/best_model.pth
-```
+python src/evaluate.py \
+  --data_dir ./data/Task01_BrainTumour \
+  --checkpoint checkpoints/best_model.pth
 
-Reports, on full held-out volumes (sliding-window inference, not
-patches): per-region Dice (TC, WT, ET) and mean, plus per-region
-95th-percentile Hausdorff distance (HD95, mm) -- the two standard
-BraTS leaderboard metrics.
+It reports per-region Dice and HD95 on held-out full volumes using
+sliding-window inference.
+Original reported held-out results
+  Region          Dice   HD95 (mm)
+  TC            0.7915       14.18
+WT            0.8712       15.80
+ET            0.7582        7.53
+Mean Dice     0.8069         ---
 
-## Inference on a new scan
+These figures are reproduced from the original repository documentation.
+They are not independently reproduced here and should not be attributed
+to the BRATS_457 local visualization or anatomical overlap analysis.
+Inference on a new scan
+The original README documents the following prediction command:
 
-```bash
-python src/predict.py --image path/to/subject_4mod.nii.gz \
-    --checkpoint checkpoints/best_model.pth --output segmentation.nii.gz
-```
+python src/predict.py \
+  --image path/to/subject_4mod.nii.gz \
+  --checkpoint checkpoints/best_model.pth \
+  --output segmentation.nii.gz
 
-Produces a segmentation NIfTI you can load in 3D Slicer, ITK-SNAP, or
-any NIfTI viewer alongside the original scan. Expects a single 4D
-NIfTI (H, W, D, 4) in the MSD layout; if your modalities are four
-separate files, stack them first (see the docstring in predict.py).
+The documented input is a single four-channel 4D NIfTI volume in
+(H, W, D, 4) layout. The output is a segmentation NIfTI that can be
+inspected alongside the MRI in a NIfTI viewer such as 3D Slicer or
+ITK-SNAP. If modalities are stored separately, they must be stacked in
+the expected order first.
 
-## Running the demo locally
+Verify that the local src/predict.py and its command-line arguments
+match this documentation before use.
+NeuroVision dashboard
+NeuroVision is the local Streamlit application added to the project.
+It brings together MRI visualization, saved tumor segmentation outputs,
+OpenMAP-T1 anatomical labels, and interactive 3D reconstruction.
+Dashboard capabilities
+1. Multimodal MRI viewer: Explore FLAIR, T1, T1gd, and T2 MRI
+   modalities and navigate through image slices.
+2. Segmentation visualization: Display tumor segmentation overlays
+   and inspect tumor regions in the MRI views.
+3. Anatomical exploration: Inspect OpenMAP-T1 Level 3 parcellation
+   labels and corresponding anatomical names.
+4. 3D visualization: Explore reconstructed brain anatomy and tumor
+   regions interactively using Plotly.
+5. Anatomical overlap analysis: Compare the subject's tumor mask
+   with anatomical parcellation regions.
+Launching NeuroVision
+From the Brain-Tumor-Segmentation/ directory, activate the intended
+Python environment and run:
 
-```bash
-python app.py
-```
+streamlit run app/viewer.py
 
-If checkpoints/best_model.pth does not exist yet, the app runs in a
-clearly-labeled demo mode: the full 3D pipeline runs for real, but the
-network is untrained, so the segmentation shown is not meaningful.
-Train first and the app auto-detects the checkpoint.
+The application opens in a browser. The local dashboard is launched
+through app/viewer.py; this is distinct from the original Gradio
+app.py entry point described in the upstream README.
+Required local data
+The current app/visualization_3d.py defines paths relative to the
+outer BrainTumorAI/ project directory and the inner
+Brain-Tumor-Segmentation/ repository:
+  Data                                Expected path
+  BRATS_457 MRI                       BrainTumorAI/data/raw/Task01_BrainTumour/imagesTr/BRATS_457.nii.gz
 
-## Results
+  BRATS_457 segmentation              BrainTumorAI/Brain-Tumor-Segmentation/results/BRATS_457_segmentation.nii.gz
+OpenMAP-T1 Level 3 parcellation     BrainTumorAI/OpenMAP-T1/data/output/BRATS_457_T1/parcellated/BRATS_457_T1_Type1_Level3.nii.gz
+The files must exist at those locations for the corresponding dashboard
+features to load. MRI, segmentation, and parcellation volumes must have
+compatible spatial geometry and be correctly aligned before interpreting
+overlays or overlap measurements.
+OpenMAP-T1 anatomical parcellation
+The local project integrates OpenMAP-T1 Type 1 Level 3 parcellation data
+for subject BRATS_457. This provides anatomical context alongside the
+tumor segmentation.
 
-![TC/WT/ET prediction example](results/tc_wt_et_prediction_example.png)
+The integration supports:
+- Loading the subject-specific parcellation NIfTI volume.
+- Inspecting unique label values and their distributions.
+- Examining Level 3 anatomical region names.
+- Exploring parcellated anatomical structures in the dashboard.
+- Comparing tumor masks with anatomical regions.
+Inspection scripts
+  Script                              Purpose
+  inspect_anatomy_labels.py         Inspects anatomical label values
+and distributions.
 
-*FLAIR slice (left), ground truth (center), and this model's prediction (right) for a held-out subject. Yellow = Whole Tumor, orange = Tumor Core, red = Enhancing Tumor.*
+  inspect_level3_names.py           Inspects Level 3 anatomical names.
 
-Full sliding-window inference on held-out volumes, using the two official
-BraTS metrics:
+  inspect_parcellation.py           Inspects the parcellation volume.
+check_anatomy_overlap.py          Checks spatial overlap between
+tumor segmentation and anatomical
+regions.
+Run these scripts from the outer BrainTumorAI/ directory if their path
+handling expects the project root. Check each script's own usage and
+imports before execution.
+BRATS_457 tumor--anatomy overlap
+The local analysis reported the following overlap values for BRATS_457:
 
-| Region | Dice | HD95 (mm) |
-|---|---|---|
-| TC | 0.7915 | 14.18 |
-| WT | 0.8712 | 15.80 |
-| ET | 0.7582 | 7.53 |
-| **Mean** | **0.8069** | -- |
+  Tumor component     Reported overlap
+  Overall tumor                 94.77%
+Tumor core                    95.22%
+Edema                         88.91%
+Enhancing tumor               99.56%
 
-Full sliding-window evaluation on held-out volumes via src/evaluate.py.
+These are subject-specific spatial overlap measurements from the local
+analysis. They are not Dice scores, model accuracy, sensitivity,
+clinical validation, or evidence of generalization to other subjects.
+The interpretation depends on the overlap definition and correct spatial
+alignment of the source volumes.
+Results and screenshots
+The original repository includes a held-out TC/WT/ET prediction example at:
 
-For rough context, published results on similar architectures and this
-dataset family often land around Dice 0.85-0.90 for WT, 0.80-0.85 for TC,
-0.70-0.80 for ET -- ET is consistently the hardest region across the
-field, since it is the smallest of the three regions. These are
-literature ranges from heavily-tuned, ensembled pipelines, not a
-promise about what this single-model, single-GPU checkpoint will hit.
+results/tc_wt_et_prediction_example.png
 
-## Limitations and disclaimer
+The original caption describes a FLAIR slice, ground truth, and model
+prediction, with colors distinguishing WT, TC, and ET. Keep this image
+and its original caption only if the file is present and the image
+corresponds to the cited experiment.
 
-**This is a research and portfolio project, not a medical device.** Not
-validated prospectively, not reviewed by a regulatory body, must never
-be used to make or defer an actual diagnosis. BraTS-derived data comes
-from a specific set of institutions and scanner protocols; a model
-trained only on this data should not be assumed to generalize to
-arbitrary clinical scanners without further validation. Any actual
-diagnosis requires a radiologist and the full clinical picture.
+For the NeuroVision extension, add current screenshots of: - The
+dashboard overview. - Multiplanar MRI and tumor overlays. - Anatomical
+label exploration. - Interactive 3D reconstruction.
 
-## Tech stack
+Do not label a BRATS_457 visualization as a held-out test result unless
+its evaluation status is confirmed.
+Limitations and disclaimer
+This is a research and portfolio project, not a medical device. It
+has not been prospectively validated or reviewed by a regulatory body
+and must not be used to make, defer, or replace a medical diagnosis or
+treatment decision.
 
-| Tool | Purpose |
-|---|---|
-| MONAI | Medical imaging transforms, 3D networks, sliding-window inference |
-| PyTorch | Deep learning |
-| nibabel | NIfTI I/O |
-| Gradio | Interactive demo |
-| matplotlib | Slice-overlay visualization |
+BraTS-derived datasets represent a limited set of institutions and
+scanner protocols. A model trained on these data should not be assumed
+to generalize to arbitrary clinical scanners or patient populations
+without further validation. Clinical interpretation requires qualified
+clinicians and the full clinical context.
 
-## About the author
+Anatomical overlap percentages from one subject do not establish
+segmentation performance or clinical validity.
+Technology stack
+  Tool                                Purpose
+  MONAI                               Medical imaging transforms, 3D
+networks, and sliding-window
+inference
 
-**Motaz Alqaoud, PhD**
-- PhD in Biomedical Engineering, focus on medical image analysis and deep learning
-- Senior AI/ML Engineer specializing in medical imaging, segmentation models, and clinical AI systems
-- GitHub: [@motazalqaoud](https://github.com/motazalqaoud)
-- LinkedIn: [linkedin.com/in/motazalqaoud](https://linkedin.com/in/motazalqaoud)
+  PyTorch                             Deep learning
 
-## License
+  NiBabel                             NIfTI input/output
 
-MIT -- see [LICENSE](LICENSE).
+  NumPy                               Numerical and volume operations
+
+  Pandas                              Tabular data handling
+
+  Matplotlib                          MRI slice visualization
+
+  Streamlit                           NeuroVision dashboard
+
+  Plotly                              Interactive 3D visualization
+
+  SciPy                               Image processing
+
+  scikit-image                        3D surface extraction
+OpenMAP-T1                          Anatomical parcellation
+Original project author and attribution
+The original repository identifies Motaz Alqaoud, PhD as its author:
+- PhD in Biomedical Engineering, focused on medical image analysis and
+  deep learning.
+- Senior AI/ML Engineer specializing in medical imaging, segmentation
+  models, and clinical AI systems.
+- GitHub: https://github.com/motazalqaoud
+- LinkedIn: https://linkedin.com/in/motazalqaoud
+This README retains attribution for the original repository,
+segmentation pipeline, pretrained checkpoint, and original reported
+metrics. NeuroVision and the local OpenMAP-T1 integration are subsequent
+project extensions.
+License
+The original repository specifies the MIT License. See the
+repository's LICENSE file for the license text and
+applicable terms. Retain the original license and copyright notice when
+redistributing or modifying the upstream project.
